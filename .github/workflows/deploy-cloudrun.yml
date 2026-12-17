@@ -2,10 +2,9 @@ name: Deploy to Cloud Run
 
 # Un sol servei (news-religio-cat). Es desplega quan canvia el codi o la
 # imatge, o a mà. La configuració és a Secret Manager: `make secrets`.
-# Mentre es prova, també desplega des de la branca gcp-deploy.
 on:
   push:
-    branches: [main, gcp-deploy]
+    branches: [main]
     paths:
       - "src/**"
       - "scripts/**"
