@@ -63,6 +63,8 @@ def _authenticate(credentials: Annotated[HTTPBasicCredentials, Depends(security)
     )
 
 
+# Cloud Run reserva les rutes acabades en "z" (/healthz no hi arriba): /health.
+@app.get("/health")
 @app.get("/healthz")
 def healthz() -> dict[str, str]:
     return {"status": "ok"}
