@@ -213,3 +213,6 @@ marimo/_lsp/
 __marimo__/
 
 .DS_Store
+
+# Secrets de producció (GCP): es pugen amb `make secrets`
+.env.gcp

@@ -1,0 +1,73 @@
+name: Deploy to Cloud Run
+
+# Un sol servei (news-religio-cat). Es desplega quan canvia el codi o la
+# imatge, o a mà. La configuració és a Secret Manager: `make secrets`.
+# Mentre es prova, també desplega des de la branca gcp-deploy.
+on:
+  push:
+    branches: [main, gcp-deploy]
+    paths:
+      - "src/**"
+      - "scripts/**"
+      - "main.py"
+      - "requirements.txt"
+      - "Dockerfile"
+      - ".dockerignore"
+      - ".github/scripts/cloudrun-flags.sh"
+      - ".github/workflows/deploy-cloudrun.yml"
+  workflow_dispatch:
+
+# Un sol desplegament alhora; el següent espera.
+concurrency: deploy-cloudrun
+
+permissions:
+  contents: read
+  id-token: write # per entrar a Google Cloud sense clau (Workload Identity)
+
+env:
+  APP: news-religio-cat
+  SERVICE: news-religio-cat
+  PROJECT: ${{ vars.GC_PROJECT_ID }}
+  REGION: ${{ vars.GCP_REGION }}
+  IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GC_PROJECT_ID }}/apps/news-religio-cat:${{ github.sha }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v3
+
+      - name: Construeix i puja la imatge
+        run: |
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+
+      # El que s'ha pujat des de .env.gcp amb tools/gc_secrets.py
+      - name: Llegeix la configuració de Secret Manager
+        id: cfg
+        run: .github/scripts/cloudrun-flags.sh "$APP" "$PROJECT"
+
+      # /run-daily executa tot el pipeline dins la petició: cal un timeout
+      # llarg (màx. 3600 s). Una sola instància, perquè el "ja n'hi ha una en
+      # curs" viu en memòria. L'endpoint ja té Basic Auth propi.
+      - name: Desplega
+        run: |
+          gcloud run deploy "$SERVICE" \
+            --project "$PROJECT" --region "$REGION" \
+            --image "$IMAGE" \
+            --service-account "$APP-run@$PROJECT.iam.gserviceaccount.com" \
+            --set-secrets "${{ steps.cfg.outputs.secrets }}" \
+            ${{ steps.cfg.outputs.env_flag }} \
+            --port 8080 \
+            --memory 1Gi --cpu 1 \
+            --timeout 3600 \
+            --min-instances 0 --max-instances 1 \
+            --allow-unauthenticated

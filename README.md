@@ -192,6 +192,14 @@ If you omit the JSON body, the service runs the full pipeline with default optio
 
 `.github/workflows/daily-run.yml` reuses `scripts/run_daily.py` on a nightly cron (`0 23 * * *`). Provide the required secrets in the repository or organisation settings to mirror your `.env` configuration.
 
+## Google Cloud Run deployment
+
+One Cloud Run service, `news-religio-cat`, built from the root `Dockerfile` and deployed by `.github/workflows/deploy-cloudrun.yml` (pushes to `main` that touch the code, or manual dispatch).
+
+- Configuration lives in `.env.gcp` (never committed). The lines before the first section (`GC_PROJECT_ID`, `GCP_REGION`, `WIF_PROVIDER`, `WIF_SERVICE_ACCOUNT`) are the deploy settings and must also exist as GitHub **repository variables**. Every line under a section (e.g. `[src]`) becomes the Secret Manager secret `news-religio-cat-<name>`.
+- `make secrets-dry` shows what would change; `make secrets` uploads it (`make secrets ARGS=--prune` also deletes secrets no longer in the file). Redeploy afterwards so the service picks up the new values.
+- The service runs as `news-religio-cat-run@<project>.iam.gserviceaccount.com`, created by `make secrets` on first run.
+
 ## Render deployment
 
 To deploy from Render only on pushes to branch `render`, create a Render Web Service with these settings:
