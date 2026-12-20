@@ -1,6 +1,6 @@
 # Imatge del servei de Cloud Run (news-religio-cat): FastAPI amb /healthz i
 # /run-daily. La configuració arriba per variables d'entorn des de Secret Manager.
-FROM python:3.10-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
