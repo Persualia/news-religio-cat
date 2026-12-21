@@ -23,10 +23,14 @@ logger = logging.getLogger(__name__)
 
 _API_URL = "https://api.cloudflare.com/client/v4/accounts/{account_id}/browser-rendering/content"
 
-# Pages that navigate on their own (e.g. Anubis proof-of-work challenges reload
-# the page once solved) make the default render fail with this error. Retrying
-# with a quiet-network wait plus a fixed delay lets the redirect settle.
-_NAVIGATION_ERROR = "Execution context was destroyed"
+# Pages that navigate on their own (e.g. Anubis proof-of-work or AWS WAF
+# challenges reload the page once solved) make the default render fail with one
+# of these errors. Retrying with a quiet-network wait plus a fixed delay lets the
+# redirect settle.
+_NAVIGATION_ERRORS = (
+    "Execution context was destroyed",
+    "Could not find node with given id",
+)
 
 
 class CloudflareRenderError(RuntimeError):
@@ -45,7 +49,7 @@ class CloudflareRenderer:
         try:
             html = self._render(url, {"gotoOptions": {"waitUntil": "networkidle2", "timeout": 45000}})
         except CloudflareRenderError as exc:
-            if _NAVIGATION_ERROR not in str(exc):
+            if not any(marker in str(exc) for marker in _NAVIGATION_ERRORS):
                 raise
             logger.info("Cloudflare render of %s navigated mid-render; retrying with a settle delay", url)
             html = self._render(
@@ -97,15 +101,22 @@ def unwrap_rendered_content(html: str) -> tuple[str, str]:
     """Return ``(body, content_type)`` for a DOM returned by Browser Rendering.
 
     Non-HTML documents (JSON, RSS, plain text) are shown by Chrome as a single
-    ``<pre>`` inside an otherwise empty body; we extract its text. Raw XML that
-    Chrome serialises as-is (e.g. sitemaps with an XSL stylesheet) is passed
-    through untouched.
+    ``<pre>`` inside an otherwise empty body; we extract its text. XML shown in
+    Chrome's XML viewer is taken from the viewer's hidden copy of the source.
+    Raw XML that Chrome serialises as-is (e.g. sitemaps with an XSL stylesheet)
+    is passed through untouched.
     """
     stripped = html.lstrip()
     if stripped.startswith("<?xml"):
         return html, "application/xml"
 
     soup = BeautifulSoup(html, "lxml")
+    # Chrome's XML viewer (XML without a usable stylesheet): the original
+    # document sits untouched in a hidden div.
+    xml_source = soup.select_one("#webkit-xml-viewer-source-xml")
+    if xml_source is not None:
+        return xml_source.decode_contents(), "application/xml"
+
     body = soup.body
     if body is not None:
         children = [child for child in body.children if getattr(child, "name", None)]

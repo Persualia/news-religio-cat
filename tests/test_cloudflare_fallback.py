@@ -225,3 +225,33 @@ def test_timeouts_fall_back():
     scraper = _scraper(handler, renderer)
 
     assert scraper._get("https://example.org/feed").status_code == 200
+
+
+def test_unwrap_chrome_xml_viewer():
+    html = (
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head><style id="xml-viewer-style">x</style></head>'
+        '<body><div id="webkit-xml-viewer-source-xml"><sitemapindex>'
+        "<sitemap><loc>https://example.org/sitemap.xml?page=1</loc></sitemap>"
+        "</sitemapindex></div><div class=\"pretty-print\">&lt;loc&gt;</div></body></html>"
+    )
+    body, content_type = unwrap_rendered_content(html)
+    assert content_type == "application/xml"
+    assert body.startswith("<sitemapindex>")
+    assert "pretty-print" not in body
+
+
+def test_renderer_retries_after_lost_dom_node():
+    # AWS WAF challenges reload the page once solved, losing the DOM node.
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(
+                422,
+                json={"success": False, "errors": [{"code": 6000, "message": "Protocol error (DOM.getOuterHTML): Could not find node with given id"}]},
+            )
+        return httpx.Response(200, json={"success": True, "result": _CHROME_PRE.format("[]")})
+
+    assert _renderer(handler).fetch("https://example.org/api").json() == []
+    assert len(calls) == 2

@@ -51,3 +51,23 @@ def test_extract_items_sets_metadata():
 
     assert item.metadata["base_url"] == scraper.base_url
     assert item.metadata["lang"] == scraper.default_lang
+
+
+def test_extract_items_follows_sitemap_index(monkeypatch):
+    scraper = MaristesScraper()
+    index = BeautifulSoup(
+        "<sitemapindex><sitemap><loc>https://www.maristes.cat/sitemap.xml?page=1</loc></sitemap></sitemapindex>",
+        "lxml",
+    )
+    requested = []
+
+    def fake_get_soup(url):
+        requested.append(url)
+        return load_fixture("maristes_sitemap.xml")
+
+    monkeypatch.setattr(scraper, "_get_soup", fake_get_soup)
+
+    items = list(scraper.extract_items(index))
+
+    assert requested == ["https://www.maristes.cat/sitemap.xml?page=1"]
+    assert items[0].url == "https://www.maristes.cat/ca/noticies/la-furgo-un-viatge-compartit"

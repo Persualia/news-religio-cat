@@ -24,6 +24,18 @@ class MaristesScraper(BaseScraper):
         self._published_cache: dict[str, Optional[datetime]] = {}
 
     def extract_items(self, listing_soup: BeautifulSoup) -> Iterable[NewsItem]:
+        # /sitemap.xml is a <sitemapindex> pointing at ?page=N sub-sitemaps.
+        child_sitemaps = [
+            loc.get_text(strip=True)
+            for node in listing_soup.find_all("sitemap")
+            if (loc := node.find("loc")) is not None and loc.get_text(strip=True)
+        ]
+        if child_sitemaps:
+            merged = BeautifulSoup("", "lxml")
+            for child_url in child_sitemaps:
+                merged.append(self._get_soup(child_url))
+            listing_soup = merged
+
         sitemap_items = self._extract_items_from_sitemap(listing_soup)
         if sitemap_items:
             return sitemap_items
