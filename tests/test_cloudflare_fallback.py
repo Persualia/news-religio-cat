@@ -255,3 +255,78 @@ def test_renderer_retries_after_lost_dom_node():
 
     assert _renderer(handler).fetch("https://example.org/api").json() == []
     assert len(calls) == 2
+
+
+# -- silent blocks: 200 responses without usable content -----------------
+
+from scraping.base import ScraperNoArticlesError, ScraperUnexpectedContentError  # noqa: E402
+from models import NewsItem  # noqa: E402
+
+
+class _LinkScraper(_Scraper):
+    """Finds one item per <a class="news"> link; raises on an empty body."""
+
+    def extract_items(self, listing_soup):
+        if not listing_soup.get_text(strip=True):
+            raise ScraperUnexpectedContentError(self.site_id, "empty")
+        return [
+            NewsItem(source=self.site_id, title=a.get_text(), url=a["href"], summary="", published_at=None)
+            for a in listing_soup.select("a.news")
+        ]
+
+
+def _link_scraper(handler, renderer=None) -> _LinkScraper:
+    scraper = _LinkScraper()
+    scraper._client = httpx.Client(transport=httpx.MockTransport(handler))
+    scraper._cloudflare = renderer
+    scraper._max_retries = 1
+    return scraper
+
+
+_NEWS = '<html><body><a class="news" href="https://example.org/a">A</a></body></html>'
+
+
+def test_listing_without_articles_is_retried_via_cloudflare():
+    renderer = _FakeRenderer(body=_NEWS)
+    scraper = _link_scraper(lambda r: httpx.Response(200, text="<html><body>hola</body></html>", request=r), renderer)
+
+    items = scraper.scrape()
+
+    assert [i.url for i in items] == ["https://example.org/a"]
+    assert renderer.calls == ["https://example.org/news"]
+
+
+def test_empty_listing_body_is_retried_via_cloudflare():
+    renderer = _FakeRenderer(body=_NEWS)
+    scraper = _link_scraper(lambda r: httpx.Response(200, text="", request=r), renderer)
+
+    assert len(scraper.scrape()) == 1
+
+
+def test_silent_block_reports_original_error_when_cloudflare_does_not_help():
+    renderer = _FakeRenderer(body="")
+    scraper = _link_scraper(lambda r: httpx.Response(200, text="", request=r), renderer)
+
+    with pytest.raises(ScraperUnexpectedContentError):
+        scraper.scrape()
+    with pytest.raises(ScraperNoArticlesError):
+        _link_scraper(lambda r: httpx.Response(200, text="<p>x</p>", request=r), _FakeRenderer(body="<p>y</p>")).scrape()
+
+
+def test_no_cloudflare_retry_without_credentials():
+    scraper = _link_scraper(lambda r: httpx.Response(200, text="<p>x</p>", request=r))
+
+    with pytest.raises(ScraperNoArticlesError):
+        scraper.scrape()
+
+
+def test_siteground_captcha_is_a_block():
+    captcha = (
+        '<html><head><meta http-equiv="refresh" content="0;/.well-known/sgcaptcha/?r=%2Fnews">'
+        "</head></html>"
+    )
+    renderer = _FakeRenderer(body=_NEWS)
+    scraper = _link_scraper(lambda r: httpx.Response(200, text=captcha, request=r), renderer)
+
+    assert len(scraper.scrape()) == 1
+    assert renderer.calls == ["https://example.org/news"]

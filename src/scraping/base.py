@@ -92,8 +92,13 @@ class BaseScraper(ABC):
     # -- Orchestration ----------------------------------------------------
 
     def scrape(self, *, limit: Optional[int] = None) -> List[NewsItem]:
-        listing_soup = self._get_soup(self.listing_url)
-        items = list(self.extract_items(listing_soup))
+        try:
+            items = self._scrape_listing()
+        except ScraperUnexpectedContentError as exc:
+            items = self._retry_listing_via_cloudflare(exc)
+        else:
+            if not items:
+                items = self._retry_listing_via_cloudflare(None)
         if not items:
             original_error = self._fallback_errors.get(self.listing_url)
             if original_error is not None:
@@ -103,6 +108,44 @@ class BaseScraper(ABC):
         if limit is not None:
             effective_limit = min(limit, MAX_ITEMS_PER_SOURCE)
         items = items[:effective_limit]
+        return items
+
+    def _scrape_listing(self) -> List[NewsItem]:
+        listing_soup = self._get_soup(self.listing_url)
+        return list(self.extract_items(listing_soup))
+
+    def _retry_listing_via_cloudflare(self, error: Optional[Exception]) -> List[NewsItem]:
+        """Retry an empty or unparseable listing through Cloudflare.
+
+        Some origins block cloud IP ranges silently: they answer 200 with an empty
+        body, a captcha page or a listing without articles instead of a 403. If the
+        listing came straight from the origin, fetch it once more from Cloudflare's
+        network. If that does not help either, the original outcome is reported.
+        """
+        if (
+            not self.cloudflare_fallback
+            or self._cloudflare is None
+            or self._prefer_cloudflare  # the listing already came through Cloudflare
+        ):
+            if error is not None:
+                raise error
+            return []
+        site_id = getattr(self, "site_id", "<unknown>")
+        logger.info(
+            "Scraper '%s': listing %s via direct request; retrying through Cloudflare",
+            site_id,
+            "was unparseable" if error is not None else "had no articles",
+        )
+        self._prefer_cloudflare = True
+        try:
+            items = self._scrape_listing()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Scraper '%s': Cloudflare retry of the listing failed: %s", site_id, exc)
+            items = []
+        if not items:
+            self._prefer_cloudflare = False
+            if error is not None:
+                raise error
         return items
 
     # -- Networking helpers ----------------------------------------------
@@ -179,6 +222,9 @@ class BaseScraper(ABC):
         waf_action = response.headers.get("x-amzn-waf-action")
         if waf_action:
             return f"AWS WAF returned action '{waf_action}' for {url}"
+        # SiteGround's bot captcha: a tiny page that meta-refreshes to /.well-known/sgcaptcha/.
+        if len(response.content) < 4096 and "/.well-known/sgcaptcha/" in response.text:
+            return f"SiteGround captcha returned for {url}"
         return None
 
     # -- Cloudflare Browser Rendering fallback ----------------------------
